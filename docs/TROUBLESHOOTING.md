@@ -15,6 +15,7 @@ Este guia cobre os problemas mais comuns com o sensor de digital `06cb:009a` do 
 - [`Signature validation failed: 044f` (ou `0x4f04`)](#5-signature-validation-failed-044f-ou-0x4f04)
 - [`Refusing to start more than 10 times per minute`](#6-refusing-to-start-more-than-10-times-per-minute)
 - [Sensor para de funcionar após atualizar o sistema](#7-sensor-para-de-funcionar-após-atualizar-o-sistema)
+- [Alerta "desbloqueado por outro meio sem senha" (KWallet / gnome-keyring)](#8-alerta-desbloqueado-por-outro-meio-sem-senha-kwallet--gnome-keyring)
 
 ---
 
@@ -129,6 +130,63 @@ Ao rodar `yay -Syu`, o pacote `python-validity` pode ser atualizado, e os patche
 ```bash
 sudo ./fix-all.sh
 ```
+
+---
+
+## 8. Alerta "desbloqueio por outro meio sem senha" (KWallet / gnome-keyring)
+
+**Sintoma:** ao entrar na sessão (via SDDM ou pela tela de bloqueio) com a digital, aparece uma **janela/diálogo** do gnome-keyring ou KWallet dizendo, por exemplo, *"Seu chaveiro de sessão não foi desbloqueado automaticamente quando você iniciou a sessão neste computador"* (*Unlock Login Keyring*), ou *"desbloqueado por outro meio sem senha"*.
+
+**Causa:** a autenticação por **fingerprint não fornece a senha ao PAM**. Como consequência, os gerenciadores de senhas que dependem da senha do login para abrir o cofre **não conseguem desbloquear**:
+- **gnome-keyring** (cofre `login`) — iniciado na sessão, mostra o diálogo via `gcr-prompter`.
+- **KWallet** (no SDDM/KDE) — iniciado no login via `pam_kwallet5.so`, mostra aviso de sessão sem senha.
+
+Isso **não** é um problema do sensor, mas do keyring. Não afeta o sensor em si.
+
+### Verificar a causa
+
+```bash
+# gnome-keyring rodando?
+pgrep -l gnome-keyring
+
+# KWallet / gnome-keyring no PAM do SDDM?
+grep -E "kwallet|gnome_keyring" /etc/pam.d/sddm
+
+# Daemon do gnome-keyring iniciado pelo systemd do usuário?
+systemctl --user is-enabled gnome-keyring-daemon.socket gnome-keyring-daemon.service
+```
+
+### Solução (para sistemas sem KDE/GNOME, ex.: end4/Hyprland)
+
+Como ambientes leves como o **end4/Hyprland** não dependem do cofre do gnome-keyring via login (eles têm seu próprio handling de keyring), o recomendado é **desabilitar o gnome-keyring** e o KWallet.
+
+**1. KWallet no SDDM** — remover as linhas `pam_kwallet5.so` / `pam_gnome_keyring.so` de `/etc/pam.d/sddm` (fazer backup antes):
+```bash
+sudo cp /etc/pam.d/sddm /etc/pam.d/sddm.bak
+sudo sed -i '/pam_kwallet5\.so/d; /pam_gnome_keyring\.so/d' /etc/pam.d/sddm
+```
+
+**2. Desabilitar o gnome-keyring do systemd do usuário:**
+```bash
+systemctl --user disable gnome-keyring-daemon.service gnome-keyring-daemon.socket
+systemctl --user stop gnome-keyring-daemon.service gnome-keyring-daemon.socket
+# remover o vínculo global (senão o socket religa por demanda)
+sudo rm -f /etc/systemd/user/sockets.target.wants/gnome-keyring-daemon.socket
+```
+
+**3. Remover o autostart do gnome-keyring** do seu gerenciador de sessão. No end4 (Hyprland), remover a linha do `~/.config/hypr/hyprland/execs.lua`:
+```lua
+-- hl.exec_cmd("gnome-keyring-daemon --start --components=secrets")
+```
+
+Após isso, faça **logout/login** (ou reinicie) para confirmar que o diálogo não aparece mais.
+
+> **Para reverter** e voltar a usar o gnome-keyring (guardar senhas de apps):
+> ```bash
+> systemctl --user enable --now gnome-keyring-daemon.socket
+> # e re-adicionar a linha do gnome-keyring no autostart da sessão
+> ```
+> Nesse caso, o diálogo volta a aparecer quando o login for feito por fingerprint (é esperado: digite a senha do keyring para desbloquear o cofre).
 
 ---
 
