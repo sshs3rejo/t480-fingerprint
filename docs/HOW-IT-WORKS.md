@@ -11,7 +11,7 @@ Porém, mesmo instalando o `python-validity`, o sensor **não inicializa** em si
 ## Arquitetura
 
 ```
-fprintd-enroll / sudo whoami
+fprintd-enroll / sudo -v
         │
         ▼
  fprintd-clients (CLI) ──► open-fprintd.service ──► D-Bus: net.reactivated.Fprint
@@ -43,8 +43,15 @@ A regra udev padrão do `python-validity` define `power/control=auto`, então o 
 **Correção:** regra udev `/etc/udev/rules.d/99-fingerprint-nosuspend.rules` que força `power/control=on`, mantendo o sensor sempre acordado:
 
 ```
-SUBSYSTEM=="usb", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", TEST=="power/control", ATTR{power/control}="on"
 ```
+
+As cláusulas extras evitam que a regra seja aplicada na interface USB (`1-9:1.0`), que não tem o atributo `power/control`:
+
+- `ENV{DEVTYPE}=="usb_device"` — só o dispositivo, não a interface.
+- `TEST=="power/control"` — só escreve se o atributo existir.
+
+Sem isso, o boot registra `Could not chase sysfs attribute ".../power/control"` e a regra é ignorada na interface.
 
 ### 2. Flash vazio / não inicializado → `struct.error`
 
@@ -69,6 +76,73 @@ No código original, `open_common()` chamava `init_flash()` **antes** de `usb.se
 **Correções:**
 - Em `init.py`, envolve o `send_init()` num **retry loop** (até 8 tentativas, 2s de intervalo) para absorver o estado busy transitório.
 - Em `flash.py` (`get_fw_info`), trata o status `0x044f` (assinatura inválida) como "firmware ausente", permitindo que o `upload_fwext` faça um **re-upload limpo** em vez de crashar.
+
+## Correções de integração (fora do issue #272)
+
+Além dos quatro bugs de inicialização, a stack precisa de ajustes para conviver com os outros pacotes e com o desktop.
+
+### `fprintd.service` quebrado e conflito de `BusName`
+
+O pacote `fprintd-clients-git` instala uma unit `fprintd.service` com `ExecStart=/usr/lib/fprintd` — binário que não existe — e com o mesmo `BusName` (`net.reactivated.Fprint`) do `open-fprintd.service`. O systemd registra:
+
+```
+fprintd.service: Two services allocated for the same bus name net.reactivated.Fprint, refusing operation.
+```
+
+e a unit fica em `LoadState=error`. Ela não é necessária: quem implementa o serviço é o `open-fprintd`. A correção é mascarar a unit:
+
+```bash
+sudo systemctl mask fprintd.service
+sudo systemctl daemon-reload
+```
+
+### Logs de debug e journal gigante
+
+As units do `open-fprintd` e do `python3-validity` sobem com `--debug`. O driver despeja o conteúdo TLS em hexadecimal no journal, o que faz o journal crescer centenas de MB. Os drop-ins abaixo removem a flag:
+
+```bash
+sudo mkdir -p /etc/systemd/system/open-fprintd.service.d \
+              /etc/systemd/system/python3-validity.service.d
+sudo tee /etc/systemd/system/open-fprintd.service.d/no-debug.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/open-fprintd/open-fprintd
+EOF
+sudo tee /etc/systemd/system/python3-validity.service.d/no-debug.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/python-validity/dbus-service
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart open-fprintd.service python3-validity.service
+```
+
+### Timeout do PAM
+
+O `pam_fprintd.so` tem timeout padrão de **30 segundos** e 3 tentativas. Se a digital não for reconhecida, o `sudo` ou o login pode ficar parado até 30s antes de liberar a senha. A linha usada é:
+
+```
+auth       sufficient   pam_fprintd.so max-tries=3 timeout=10
+```
+
+`sufficient` permite que a senha seja usada como fallback; `max-tries=3` limita as tentativas e `timeout=10` reduz a espera.
+
+### Hyprlock (opcional)
+
+O Hyprlock tem autenticação por digital nativa. A configuração fica em `~/.config/hypr/hyprlock.conf`:
+
+```ini
+auth {
+    fingerprint {
+        enabled = true
+        ready_message = Toque no sensor
+        present_message = Lendo...
+        retry_delay = 250
+    }
+}
+```
+
+A senha continua funcionando como fallback. Teste com `loginctl lock-session`.
 
 ## Por que o `setup.sh` sozinho não bastava
 

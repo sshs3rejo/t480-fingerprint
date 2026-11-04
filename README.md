@@ -22,13 +22,16 @@ Este repositório instala o driver do sensor e aplica **todas as correções** n
 ## Funcionalidades
 
 - ✅ Instala o driver `python-validity` + `open-fprintd` (compatível com 06cb:009a)
-- ✅ Configura PAM (autenticação no `sudo`, telas de bloqueio, etc.)
+- ✅ Configura PAM com fallback rápido para senha (`max-tries=3 timeout=10`)
 - ✅ Aplica as correções do [issue #272](https://github.com/uunicorn/python-validity/issues/272):
   - Desativa o **autosuspend USB** (evita `USBTimeoutError`)
   - Corrige **flash vazio / não inicializado** (evita `struct.error`)
   - Corrige a **ordem de inicialização** do `open_common`
   - Adiciona **retry no busy** do `send_init` (evita `Failed: 04d9`)
   - Trata **assinatura inválida da partição** (evita `Signature validation failed: 044f`)
+- ✅ Desativa o `--debug` dos serviços, que geram hex dumps de TLS no journal
+- ✅ Mascara o `fprintd.service` quebrado do `fprintd-clients-git`, que conflita com o `open-fprintd` pelo mesmo `BusName`
+- ✅ Integração opcional com o **Hyprlock** (desbloqueio por digital)
 - ✅ Script **idempotente** — pode rodar quantas vezes quiser, inclusive após atualizar o pacote
 
 ## Requisitos
@@ -36,6 +39,8 @@ Este repositório instala o driver do sensor e aplica **todas as correções** n
 - Arch Linux (testado em CachyOS/Arch com kernel linux-zen)
 - `yay` (AUR helper) instalado
 - ThinkPad T480 com sensor Synaptics `06cb:009a`
+
+> **Última validação:** nov/2026, kernel `7.2.14-zen1-1-zen`, `python-validity 0.15-1`, `open-fprintd 0.7-2` e `fprintd-clients-git 1.90.1.r2.g54e56d6-10`.
 
 ## Instalação rápida
 
@@ -50,17 +55,43 @@ cd t480-fingerprint
 ### Cadastrar o dedo
 
 ```bash
-sudo fprintd-enroll
+fprintd-enroll
 ```
+
+> **Não use `sudo`:** com `sudo`, o comando roda como root e cadastra a digital para o **root**, não para o seu usuário. Se quiser ser explícito, use `fprintd-enroll "$USER"`.
 
 Siga as instruções no terminal: encoste e levante o dedo no sensor o número de vezes pedido.
 
 ### Testar
 
 ```bash
-sudo whoami   # deve pedir o dedo em vez da senha
-fprintd-verify  # ou verifica a impressão cadastrada
+sudo -k          # limpa o cache de autenticação
+sudo -v          # deve pedir o dedo em vez da senha
+fprintd-verify   # verifica a impressão cadastrada
 ```
+
+### Hyprlock (opcional)
+
+Se você usa Hyprland com [Hyprlock](https://github.com/hyprwm/hyprlock), adicione ao `~/.config/hypr/hyprlock.conf`:
+
+```ini
+auth {
+    fingerprint {
+        enabled = true
+        ready_message = Toque no sensor
+        present_message = Lendo...
+        retry_delay = 250
+    }
+}
+```
+
+A senha continua funcionando como fallback. Para testar:
+
+```bash
+loginctl lock-session
+```
+
+> O bloco segue o exemplo oficial do Hyprlock. O teste visual depende de bloquear a sessão; se o desbloqueio por digital não funcionar, remova o bloco e continue usando a senha.
 
 ## Scripts
 
@@ -92,6 +123,11 @@ sudo ./fix-all.sh --power-cycle
 sudo ./fix-all.sh --firmware
 ```
 
+Outros dois sintomas que o `fix-all.sh` corrige:
+
+- `Two services allocated for the same bus name net.reactivated.Fprint` — unit `fprintd.service` quebrada do `fprintd-clients-git`; o script mascara a unit.
+- Journal crescendo com `DEBUG:root` e hex dumps de TLS — serviços rodando com `--debug`; o script instala drop-ins sem a flag.
+
 > **Importante:** os patches são aplicados nos arquivos do pacote em `/usr/lib/python3.14/site-packages/`. Ao atualizar o `python-validity` (`yay -Syu`), eles são **sobrescritos** e o sensor para de funcionar. Nesse caso, basta rodar `sudo ./fix-all.sh` de novo.
 
 Veja o guia completo em [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
@@ -110,8 +146,8 @@ sudo ./scripts/diagnose.sh
 
 ## Documentação
 
-- [Guia de solução de problemas](docs/TROUBLESHOOTING.md) — códigos de erro e como resolver cada um
-- [Como funciona](docs/HOW-IT-WORKS.md) — arquitetura, o issue #272 e cada patch em detalhe
+- [Guia de solução de problemas](docs/TROUBLESHOOTING.md) — códigos de erro, conflito de `BusName`, logs de debug e como resolver cada um
+- [Como funciona](docs/HOW-IT-WORKS.md) — arquitetura, o issue #272, as correções de integração e o Hyprlock
 
 ## Licença
 

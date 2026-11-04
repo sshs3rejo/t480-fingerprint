@@ -5,7 +5,7 @@
 #             correcoes automaticamente.
 #
 #  Uso: ./setup.sh
-#  Depois: sudo fprintd-enroll
+#  Depois: fprintd-enroll
 # ============================================================================
 set -euo pipefail
 
@@ -75,15 +75,12 @@ yay -S --noconfirm python-validity
 echo "  OK"
 
 # ---------------------------------------------------------------------------
-# 6. Ativar servicos e configurar PAM
+# 6. Ativar servicos (PAM e units sao corrigidos pelo fix-all.sh)
 # ---------------------------------------------------------------------------
-echo "[5/5] Ativando servicos e configurando PAM..."
+echo "[5/5] Ativando servicos..."
 sudo systemctl enable --now python3-validity.service
 sudo systemctl enable --now open-fprintd.service
 sudo systemctl enable open-fprintd-resume.service open-fprintd-suspend.service 2>/dev/null || true
-if ! grep -q "pam_fprintd.so" /etc/pam.d/system-auth 2>/dev/null; then
-    sudo sed -i '1a auth       sufficient   pam_fprintd.so' /etc/pam.d/system-auth
-fi
 echo "  OK"
 
 # ---------------------------------------------------------------------------
@@ -97,5 +94,5 @@ echo "--------------------------------------------------------------------------
 sudo bash "$(dirname "$0")/fix-all.sh"
 echo ""
 echo "=== Instalacao concluida. Agora cadastre seu dedo: ==="
-echo "  sudo fprintd-enroll"
-echo "  sudo whoami   # testa a autenticacao"
+echo "  fprintd-enroll"
+echo "  sudo -v   # testa a autenticacao"

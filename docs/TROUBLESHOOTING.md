@@ -16,6 +16,8 @@ Este guia cobre os problemas mais comuns com o sensor de digital `06cb:009a` do 
 - [`Refusing to start more than 10 times per minute`](#6-refusing-to-start-more-than-10-times-per-minute)
 - [Sensor para de funcionar após atualizar o sistema](#7-sensor-para-de-funcionar-após-atualizar-o-sistema)
 - [Alerta "desbloqueado por outro meio sem senha" (KWallet / gnome-keyring)](#8-alerta-desbloqueado-por-outro-meio-sem-senha-kwallet--gnome-keyring)
+- [`Two services allocated for the same bus name net.reactivated.Fprint`](#9-two-services-allocated-for-the-same-bus-name-netreactivatedfprint)
+- [Journal gigante / `DEBUG:root` / hex dump TLS](#10-journal-gigante--debugroot--hex-dump-tls)
 
 ---
 
@@ -29,7 +31,7 @@ systemctl status python3-validity
 journalctl -u python3-validity | grep -E "Exception|Traceback"
 ```
 
-**Solução:** rode a correção completa, que aplica os 4 patches do [issue #272](docs/HOW-IT-WORKS.md):
+**Solução:** rode a correção completa, que aplica os 4 patches do [issue #272](HOW-IT-WORKS.md):
 ```bash
 sudo ./fix-all.sh
 ```
@@ -48,20 +50,23 @@ O sensor entrou em **autosuspend** e não respondeu no tempo esperado.
 
 **Causa:** a regra udev padrão usa `power/control=auto`.
 
-**Solução:** garantir que a regra udev de "no-suspend" exista (criada pelo `fix-all.sh`):
+**Solução:** garantir que a regra udev de "no-suspend" exista e esteja na versão corrigida (criada pelo `fix-all.sh`):
 ```bash
 cat /etc/udev/rules.d/99-fingerprint-nosuspend.rules
-# Deve conter: SUBSYSTEM=="usb", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", ATTR{power/control}="on"
+# Deve conter:
+# ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", TEST=="power/control", ATTR{power/control}="on"
 ```
 
-Se não existir, recrie:
+Se não existir ou estiver na versão antiga, recrie:
 ```bash
 sudo tee /etc/udev/rules.d/99-fingerprint-nosuspend.rules <<'EOF'
-SUBSYSTEM=="usb", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{idVendor}=="06cb", ATTRS{idProduct}=="009a", TEST=="power/control", ATTR{power/control}="on"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
+
+> Se no boot aparecer `Could not chase sysfs attribute ".../power/control"`, você está com a regra antiga. As cláusulas `ENV{DEVTYPE}=="usb_device"` e `TEST=="power/control"` evitam o erro na interface USB.
 
 E faça um power-cycle para acordar o sensor:
 ```bash
@@ -190,6 +195,70 @@ Após isso, faça **logout/login** (ou reinicie) para confirmar que o diálogo n
 
 ---
 
+## 9. `Two services allocated for the same bus name net.reactivated.Fprint`
+
+**Sintoma:** `systemctl status fprintd.service` mostra `LoadState=error`, e o journal repete:
+
+```
+fprintd.service: Two services allocated for the same bus name net.reactivated.Fprint, refusing operation.
+```
+
+**Causa:** o pacote `fprintd-clients-git` instala uma unit `fprintd.service` com `ExecStart=/usr/lib/fprintd` (binário inexistente) e o mesmo `BusName` do `open-fprintd.service`. Ela não é usada, mas conflita com o daemon correto.
+
+**Solução:** mascarar a unit quebrada e reiniciar o daemon:
+
+```bash
+sudo systemctl mask fprintd.service
+sudo systemctl daemon-reload
+sudo systemctl restart open-fprintd.service
+```
+
+O `fix-all.sh` já faz isso.
+
+---
+
+## 10. Journal gigante / `DEBUG:root` / hex dump TLS
+
+**Sintoma:** `journalctl --disk-usage` mostra centenas de MB e o journal contém linhas `DEBUG:root:>tls>` com blocos hexadecimais.
+
+**Causa:** as units do `open-fprintd` e do `python3-validity` sobem com `--debug`, e o driver grava o tráfego TLS no journal.
+
+**Solução:** instalar drop-ins que removem a flag e reiniciar os serviços:
+
+```bash
+sudo mkdir -p /etc/systemd/system/open-fprintd.service.d \
+              /etc/systemd/system/python3-validity.service.d
+sudo tee /etc/systemd/system/open-fprintd.service.d/no-debug.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/open-fprintd/open-fprintd
+EOF
+sudo tee /etc/systemd/system/python3-validity.service.d/no-debug.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/python-validity/dbus-service
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart open-fprintd.service python3-validity.service
+```
+
+Para conferir:
+
+```bash
+systemctl show open-fprintd.service python3-validity.service -p ExecStart --value
+journalctl -u open-fprintd -u python3-validity --since "5 min ago" | grep -c 'DEBUG:root'
+```
+
+Opcionalmente, reduza o journal antigo (remove apenas arquivos arquivados):
+
+```bash
+sudo journalctl --vacuum-size=200M
+```
+
+O `fix-all.sh` já instala os drop-ins.
+
+---
+
 ## Scripts de referência
 
 | Comando | O que faz |
@@ -199,8 +268,8 @@ Após isso, faça **logout/login** (ou reinicie) para confirmar que o diálogo n
 | `sudo ./fix-all.sh --firmware` | Idem + re-baixa o firmware do sensor |
 | `sudo ./scripts/power-cycle.sh` | Só o power-cycle USB |
 | `sudo ./scripts/diagnose.sh` | Relatório completo do estado |
-| `sudo fprintd-enroll` | Cadastrar o dedo |
-| `sudo whoami` | Testar autenticação |
+| `fprintd-enroll` | Cadastrar o dedo |
+| `sudo -v` | Testar autenticação |
 
 Se nenhuma das soluções acima resolver, abra uma issue no repositório com a saída de:
 ```bash
